@@ -181,7 +181,7 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:0}
 .dim small{display:block;font-family:var(--f-body);font-weight:400;font-size:10.5px;color:var(--muted)}
 #cutSeg .btn[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 .lbl .dot{position:absolute;left:-5px;top:-5px;width:10px;height:10px;border-radius:50%;background:var(--c,var(--accent));box-shadow:0 0 0 3px rgba(13,22,32,.7),0 0 12px var(--c,var(--accent))}
-.lbl .stem{position:absolute;left:0;top:-30px;width:1px;height:30px;background:linear-gradient(transparent,var(--c,var(--accent)))}
+.lbl .stem{position:absolute;left:0;top:-30px;width:1px;height:30px;transform-origin:50% 100%;background:linear-gradient(transparent,var(--c,var(--accent)))}
 .lbl .tag{position:absolute;left:-2px;top:-52px;white-space:nowrap;font-size:12px;font-weight:500;padding:3px 9px;border-radius:999px;background:rgba(10,17,24,.9);border:1px solid var(--c,var(--accent));color:var(--fg)}
 .lbl.sel .tag{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
 .lbl:hover .tag{background:#1b2a37}
@@ -5057,12 +5057,25 @@ function applyVisual(){
 /* ================= Camera ================= */
 const cam={t:new V3(0,1.7,0),th:.58,ph:1.2,r:19};
 let tween=null;
-function setView(v,dur=950){
+function setView(v,dur=950,arc=0){
   const to={t:new V3().fromArray(v.t),th:v.th,ph:v.ph,r:v.r};
   while(to.th-cam.th>PI)to.th-=2*PI;while(to.th-cam.th<-PI)to.th+=2*PI;
-  if(reduce||dur===0){cam.t.copy(to.t);cam.th=to.th;cam.ph=to.ph;cam.r=to.r;tween=null;return;}
-  tween={from:{t:cam.t.clone(),th:cam.th,ph:cam.ph,r:cam.r},to,start:performance.now(),dur};
+  stopCam();
+  if(reduce||dur===0||typeof anime==='undefined'){cam.t.copy(to.t);cam.th=to.th;cam.ph=to.ph;cam.r=to.r;return;}
+  /* one anime.js timeline: target and angles glide together; on a long move the camera first pulls back
+     (arc) and then dollies in, so the viewer keeps the wagon in sight while the view turns */
+  const P={x:cam.t.x,y:cam.t.y,z:cam.t.z,th:cam.th,ph:cam.ph,r:cam.r};
+  const tl=anime.createTimeline({onUpdate:()=>{cam.t.set(P.x,P.y,P.z);cam.th=P.th;cam.ph=P.ph;cam.r=P.r;},
+    onComplete:()=>{if(tween===tl)tween=null;}});
+  tl.add(P,{x:to.t.x,y:to.t.y,z:to.t.z,th:to.th,ph:to.ph,duration:dur,ease:'inOut(3)'},0);
+  const far=Math.abs(to.th-P.th)+Math.abs(to.ph-P.ph)+cam.t.distanceTo(to.t)/Math.max(4,P.r);
+  if(arc&&far>.35){
+    const peak=Math.max(P.r,to.r)*(1+Math.min(arc,arc*far));
+    tl.add(P,{r:peak,duration:dur*.42,ease:'out(2)'},0).add(P,{r:to.r,duration:dur*.58,ease:'inOut(2.6)'},dur*.42);
+  }else tl.add(P,{r:to.r,duration:dur,ease:'inOut(3)'},0);
+  tween=tl;
 }
+function stopCam(){if(tween&&tween.pause)tween.pause();tween=null;}
 function updateCam(){
   const sp=Math.sin(cam.ph);
   camera.position.set(cam.t.x+cam.r*sp*Math.sin(cam.th),cam.t.y+cam.r*Math.cos(cam.ph),cam.t.z+cam.r*sp*Math.cos(cam.th));
@@ -5076,9 +5089,10 @@ function focusPart(id){
 }
 
 /* ================= Labels ================= */
-const labelsEl=$('#labels'),flowCap=$('#flowcap'),locoTag=$('#locoTag');let labelEls=[];
+const labelsEl=$('#labels'),flowCap=$('#flowcap'),locoTag=$('#locoTag');let labelEls=[],labelKeys=new Set(),labelDelay=0;
 function renderLabels(){
   labelsEl.innerHTML='';labelEls=[];
+  const prev=labelKeys,delay=labelDelay;labelKeys=new Set();labelDelay=0;
   if(state.quiz)return;
   const set=[];
   if(state.labels){if(state.sys)partsOf(state.sys).forEach(id=>set.push(['part',id]));else sysIds().forEach(id=>set.push(['sys',id]));}
@@ -5091,8 +5105,18 @@ function renderLabels(){
     b.innerHTML='<span class="stem"></span><span class="dot"></span><span class="tag"></span>';
     const nm=tr(isPart?W.P[id].name:W.S[id].name);b.querySelector('.tag').textContent=nm;b.setAttribute('aria-label',nm);
     b.addEventListener('click',()=>isPart?selectPart(id,true):isolate(id));
-    labelsEl.appendChild(b);labelEls.push({el:b,a});
+    labelsEl.appendChild(b);labelEls.push({el:b,a,key:kind+id});labelKeys.add(kind+id);
   }
+  const fresh=labelEls.filter(L=>!prev.has(L.key));
+  if(!fresh.length||reduce||typeof anime==='undefined')return;
+  updateLabels();
+  const xs=L=>{const m=/translate\(([-\d.]+)px/.exec(L.el.style.transform);return m?+m[1]:0;};
+  fresh.sort((p,q)=>xs(p)-xs(q));
+  const q=s=>fresh.map(L=>L.el.querySelector(s)),st=anime.stagger(fresh.length>8?35:60,{start:delay});
+  anime.animate(q('.dot'),{scale:[0,1],duration:420,ease:'out(3)',delay:st});
+  anime.animate(q('.stem'),{scaleY:[0,1],duration:380,ease:'out(3)',delay:anime.stagger(fresh.length>8?35:60,{start:delay+90})});
+  anime.animate(q('.tag'),{opacity:[0,1],translateY:[8,0],clipPath:['inset(0 100% 0 0 round 999px)','inset(0 0% 0 0 round 999px)'],
+    duration:520,ease:'out(3)',delay:anime.stagger(fresh.length>8?35:60,{start:delay+170})});
 }
 function updateLabels(){
   const w=viewport.clientWidth,h=viewport.clientHeight;
@@ -5202,12 +5226,12 @@ const exInput=$('#explode'),exOut=$('#exOut');
    follow while the slider is dragged); every node then follows its own target on a spring (frame()):
    parts that move out overshoot a little and settle, parts that move in land without bouncing. */
 const EX={v:0,anim:null};
-function explodeTo(v){
+function explodeTo(v,delay=0){
   const d=Math.abs(v-EX.v);if(EX.anim)EX.anim.pause();EX.anim=null;
   if(reduce||typeof anime==='undefined'||d<1e-4){EX.v=v;return;}
-  EX.anim=anime.animate(EX,{v,duration:d>.2?700+1500*d:220,ease:d>.2?'inOut(2.4)':'out(3)'});
+  EX.anim=anime.animate(EX,{v,duration:d>.2?700+1500*d:220,ease:d>.2?'inOut(2.4)':'out(3)',delay:d>.2?delay:0});
 }
-function setExplode(v){state.explode=clamp(v,0,1);exInput.value=Math.round(state.explode*100);exOut.textContent=Math.round(state.explode*100)+'%';explodeTo(state.explode);}
+function setExplode(v,delay){state.explode=clamp(v,0,1);exInput.value=Math.round(state.explode*100);exOut.textContent=Math.round(state.explode*100)+'%';explodeTo(state.explode,delay);}
 exInput.addEventListener('input',()=>setExplode(exInput.value/100));
 $('#btnAssemble').onclick=()=>setExplode(0);
 $('#btnExplode').onclick=()=>setExplode(1);
@@ -5251,8 +5275,8 @@ function selectPart(id,focus){state.part=id;ensureVisible(id);refresh();if(focus
 function isolate(sys){state.sys=sys;state.part=null;if(state.quiz)state.quiz=null;refresh();}
 function goStep(i){
   const s=W.STEPS[i];state.step=i;state.quiz=null;state.part=null;state.sys=s.sys||null;state.xray=!!s.xray;
-  clearTimeout(actTimer);setExplode(s.ex);W.applyStep(s,state.w,CTX);
-  setView(s.cam);refresh();
+  clearTimeout(actTimer);setExplode(s.ex,260);W.applyStep(s,state.w,CTX);
+  setView(s.cam,1500,.16);labelDelay=900;refresh();
   const b=stepsEl.children[i];if(b)stepsEl.scrollTo({left:b.offsetLeft-(stepsEl.clientWidth-b.offsetWidth)/2,behavior:reduce?'auto':'smooth'});
 }
 function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
@@ -5326,23 +5350,43 @@ function buildDims(){
   if(!W.dims)return;
   const g=new THREE.Group();g.visible=false;curRoot.add(g);
   const lm=new THREE.LineBasicMaterial({color:0xf0b43c,depthTest:false,transparent:true}),cm=new THREE.MeshBasicMaterial({color:0xf0b43c,depthTest:false,transparent:true});
-  const line=(p,q)=>{const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([p,q]),lm);l.renderOrder=20;g.add(l);};
+  const line=(p,q)=>{const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([p,q]),lm);l.renderOrder=20;l.userData.pq=[p.clone(),q.clone()];g.add(l);return l;};
   for(const d of W.dims){
     const a=new V3(...d.a),b=new V3(...d.b),o=new V3(...d.off),A=a.clone().add(o),B=b.clone().add(o),dir=B.clone().sub(A).normalize();
     const ov=o.clone().normalize().multiplyScalar(.12);
-    line(a,A.clone().add(ov));line(b,B.clone().add(ov));line(A,B);
-    [[A,dir],[B,dir.clone().negate()]].forEach(([P,v])=>{const c=new THREE.Mesh(new THREE.ConeGeometry(.045,.22,10),cm);c.renderOrder=21;
-      c.position.copy(P).addScaledVector(v,.11);c.quaternion.setFromUnitVectors(UP,v.clone().negate());c.userData.noCut=true;g.add(c);});
+    const ext=[line(a,A.clone().add(ov)),line(b,B.clone().add(ov))],mid0=A.clone().add(B).multiplyScalar(.5),dl=[line(mid0,A),line(mid0,B)];
+    const cones=[[A,dir],[B,dir.clone().negate()]].map(([P,v])=>{const c=new THREE.Mesh(new THREE.ConeGeometry(.045,.22,10),cm);c.renderOrder=21;
+      c.position.copy(P).addScaledVector(v,.11);c.quaternion.setFromUnitVectors(UP,v.clone().negate());c.userData.noCut=true;g.add(c);return c;});
     const el=document.createElement('div');el.className='dim';el.innerHTML='<span></span>';dimsEl.appendChild(el);
-    const mid=A.clone().add(B).multiplyScalar(.5);dimItems.push({el,mid,d});
+    const mid=A.clone().add(B).multiplyScalar(.5);dimItems.push({el,mid,d,ext,dl,cones,s:{p:1}});
   }
   g.traverse(o=>{o.userData.noCut=true;});dimItems.g=g;
   renderDims();
 }
-function renderDims(){for(const it of dimItems)it.el.firstChild.innerHTML=esc(it.d.text)+'<small>'+esc(it.d.name)+'</small>';}
+function renderDims(){for(const it of dimItems)it.shownText=undefined,it.el.firstChild.innerHTML=esc(it.d.text)+'<small>'+esc(it.d.name)+'</small>';}
+let dimsShown=false;
+const segK=(k,a,b)=>clamp((k-a)/(b-a),0,1);
+function dimNum(text,k){             /* '13 920' at k=.5 -> '6 960'; keeps Ø, dashes and the thousands space */
+  return k>=1?text:text.replace(/\d[\d ]*\d|\d/g,m=>String(Math.round(+m.replace(/ /g,'')*k)).replace(/\B(?=(\d{3})+(?!\d))/g,' '));
+}
+function setSeg(l,k){const[p,q]=l.userData.pq,a=l.geometry.attributes.position;a.setXYZ(1,p.x+(q.x-p.x)*k,p.y+(q.y-p.y)*k,p.z+(q.z-p.z)*k);a.needsUpdate=true;l.visible=k>0;}
 function updateDims(){
   const show=!!(state.dims&&dimItems.g&&!state.quiz&&explodeCur<.02);
   if(dimItems.g)dimItems.g.visible=show;
+  if(show&&!dimsShown&&dimItems.length&&!reduce&&typeof anime!=='undefined'){
+    /* extension lines rise from the part, the dimension line runs out from the middle, arrows land, the number counts up */
+    dimItems.forEach(it=>{it.s.p=0;});
+    anime.animate(dimItems.map(it=>it.s),{p:1,duration:1300,ease:'inOut(2)',delay:anime.stagger(150)});
+  }
+  dimsShown=show;
+  for(const it of dimItems){
+    const k=it.s.p,e1=segK(k,0,.35),e2=segK(k,.25,.75),e3=segK(k,.68,.82),e4=segK(k,.55,1);
+    it.ext.forEach(l=>setSeg(l,e1));it.dl.forEach(l=>setSeg(l,e2));
+    it.cones.forEach(c=>{const sc=e3<1?e3*(1+.6*Math.sin(e3*PI)):1;c.scale.setScalar(Math.max(1e-3,sc));c.visible=e3>0;});
+    const t=e4<1?dimNum(it.d.text,1-Math.pow(1-e4,3)):it.d.text;
+    if(it.shownText!==t){it.el.firstChild.firstChild.nodeValue=t;it.shownText=t;}
+    it.el.style.opacity=Math.min(1,e4*2.5).toFixed(2);
+  }
   const w=viewport.clientWidth,h=viewport.clientHeight;
   for(const it of dimItems){
     tmpV.copy(it.mid).project(camera);
@@ -5391,7 +5435,7 @@ canvas.addEventListener('pointerdown',e=>{
   canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(pointers.size===1){downPos={x:e.clientX,y:e.clientY};moved=0;panMode=e.button===2||e.shiftKey;}
   if(pointers.size===2){const [a,b]=[...pointers.values()];pinch0=Math.hypot(a.x-b.x,a.y-b.y);}
-  tween=null;canvas.classList.add('drag');
+  stopCam();canvas.classList.add('drag');
 });
 canvas.addEventListener('pointermove',e=>{
   if(!pointers.has(e.pointerId)){
@@ -5429,7 +5473,7 @@ function endPointer(e){
 canvas.addEventListener('pointerup',endPointer);
 canvas.addEventListener('pointercancel',endPointer);
 canvas.addEventListener('pointerleave',()=>{if(state.hover){state.hover=null;applyVisual();}tip.hidden=true;});
-canvas.addEventListener('wheel',e=>{e.preventDefault();tween=null;cam.r=clamp(cam.r*Math.exp(e.deltaY*.0011),3,W.maxR||42);},{passive:false});
+canvas.addEventListener('wheel',e=>{e.preventDefault();stopCam();cam.r=clamp(cam.r*Math.exp(e.deltaY*.0011),3,W.maxR||42);},{passive:false});
 window.addEventListener('keydown',e=>{
   if(e.target&&e.target.tagName==='INPUT')return;
   if(e.key==='ArrowRight')$('#next').click();else if(e.key==='ArrowLeft')$('#prev').click();
@@ -5443,11 +5487,6 @@ resize();
 let last=performance.now();
 function frame(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;
-  if(tween){
-    const k=clamp((now-tween.start)/tween.dur,0,1),e=k<.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2,f=tween.from,t=tween.to;
-    cam.t.lerpVectors(f.t,t.t,e);cam.th=f.th+(t.th-f.th)*e;cam.ph=f.ph+(t.ph-f.ph)*e;cam.r=f.r+(t.r-f.r)*e;
-    if(k>=1)tween=null;
-  }
   explodeCur=EX.v;
   for(const n of REG.nodes){
     const d=n.fn(explodeCur),b=n.g.userData.base;
