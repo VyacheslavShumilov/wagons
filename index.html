@@ -307,6 +307,7 @@ if(!g||!g.count||p===GC_LAST)return;GC_LAST=p;g.count({path:p,title:document.tit
 <script data-goatcounter="https://smgr-wagons.goatcounter.com/count" async src="https://gc.zgo.at/count.js" onload="gcHit()"></script>
 <script src="three.min.js"></script>
 <script src="GLTFLoader.js"></script>
+<script src="anime.min.js"></script>
 <script>
 (function(){
 "use strict";
@@ -5197,7 +5198,16 @@ document.querySelectorAll('#tabs button[role="tab"]').forEach(b=>b.addEventListe
 $('#subtabs').addEventListener('click',e=>{const b=e.target.closest('button[data-v]');if(!b||!W.setVariant||b.dataset.v===W.variant)return;W.setVariant(b.dataset.v);loadWagon(W.id,true);});
 
 const exInput=$('#explode'),exOut=$('#exOut');
-function setExplode(v){state.explode=clamp(v,0,1);exInput.value=Math.round(state.explode*100);exOut.textContent=Math.round(state.explode*100)+'%';}
+/* Explode motion: anime.js plays the explode value (a long eased run for buttons and tour steps, a short
+   follow while the slider is dragged); every node then follows its own target on a spring (frame()):
+   parts that move out overshoot a little and settle, parts that move in land without bouncing. */
+const EX={v:0,anim:null};
+function explodeTo(v){
+  const d=Math.abs(v-EX.v);if(EX.anim)EX.anim.pause();EX.anim=null;
+  if(reduce||typeof anime==='undefined'||d<1e-4){EX.v=v;return;}
+  EX.anim=anime.animate(EX,{v,duration:d>.2?700+1500*d:220,ease:d>.2?'inOut(2.4)':'out(3)'});
+}
+function setExplode(v){state.explode=clamp(v,0,1);exInput.value=Math.round(state.explode*100);exOut.textContent=Math.round(state.explode*100)+'%';explodeTo(state.explode);}
 exInput.addEventListener('input',()=>setExplode(exInput.value/100));
 $('#btnAssemble').onclick=()=>setExplode(0);
 $('#btnExplode').onclick=()=>setExplode(1);
@@ -5357,7 +5367,7 @@ function loadWagon(id,keepCam){
     const m=REG.meshesOf[pid][0];m.geometry.computeBoundingBox();
     const c=new V3();m.geometry.boundingBox.getCenter(c);REG.partAnchor[pid]=anchor(m,c.x,c.y,c.z);
   }
-  state.w=W.init();state.quiz=null;state.part=null;state.hover=null;state.sys=null;explodeCur=0;
+  state.w=W.init();state.quiz=null;state.part=null;state.hover=null;state.sys=null;explodeCur=0;if(EX.anim)EX.anim.pause();EX.anim=null;EX.v=0;
   const sec=W.section!==undefined?W.section:!W.ownTrack,stu=W.studio!==false;
   cutBox.hidden=!sec;setCut(0);buildDims();
   studioLights(stu);if(stu){studioize(curRoot);weatherAuto(curRoot);}
@@ -5438,8 +5448,17 @@ function frame(now){
     cam.t.lerpVectors(f.t,t.t,e);cam.th=f.th+(t.th-f.th)*e;cam.ph=f.ph+(t.ph-f.ph)*e;cam.r=f.r+(t.r-f.r)*e;
     if(k>=1)tween=null;
   }
-  explodeCur=reduce?state.explode:explodeCur+(state.explode-explodeCur)*Math.min(1,dt*3.2);
-  for(const n of REG.nodes){const d=n.fn(explodeCur),b=n.g.userData.base;n.g.position.set(b.x+d[0],b.y+d[1],b.z+d[2]);}
+  explodeCur=EX.v;
+  for(const n of REG.nodes){
+    const d=n.fn(explodeCur),b=n.g.userData.base;
+    if(reduce||!n.p){n.p=d.slice();n.u=[0,0,0];}
+    else for(let i=0;i<3;i++){                       /* spring: w 14 rad/s; damping 0.32 going out (~5% overshoot), critical going in */
+      const out=Math.abs(d[i])>=Math.abs(n.p[i])-1e-4,c=out?9:28;
+      n.u[i]+=((d[i]-n.p[i])*200-n.u[i]*c)*dt;n.p[i]+=n.u[i]*dt;
+      if(!out&&Math.sign(n.p[i])!==Math.sign(d[i])&&Math.abs(d[i])<1e-6){n.p[i]=0;n.u[i]=0;}   /* never sink past the seat */
+    }
+    n.g.position.set(b.x+n.p[0],b.y+n.p[1],b.z+n.p[2]);
+  }
   const unloading=W.anim(CTX,dt,explodeCur,state.w);
   let any=false;
   for(let i=0;i<PN;i++){
